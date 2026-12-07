@@ -1,0 +1,32 @@
+# Stage 1 SFT 配置 —— Qwen3.5-4B
+#
+# 启动（环境变量不能省：head_dim=256 的 FlashAttention-2 反向在 4090D 上过不去）：
+#   QWEN_VL_ATTN_IMPL=sdpa python src/train/train_sft.py --config configs/train_sft.yaml
+
+model:
+  model_path: "/root/autodl-tmp/models/Qwen3.5-4B"
+  load_in_4bit: false            # 4B bf16 约 9GB，48G 卡不需要 4bit
+
+data:
+  train_data_path: "./data/reduced_20k/sft_train.json"
+  val_data_path: "./data/reduced_20k/sft_val.json"
+  max_pixels: 262144             # 512×512，全项目锁死；改了就和基座、各阶段不可比
+
+training:
+  output_dir: "./outputs/checkpoints/sft_q35"
+  epochs: 2
+  batch_size: 3                  # 48GB 单卡
+  gradient_accumulation_steps: 5 # 等效 batch = 3 × 5 = 15
+  learning_rate: 5.0e-5
+  lr_scheduler: "cosine"
+  warmup_ratio: 0.03
+  bf16: true
+  gradient_checkpointing: true   # 降低激活显存
+  logging_steps: 10
+  save_steps: 1000
+  eval_steps: 1000
+  save_total_limit: 3
+  dataloader_workers: 8
+  seed: 42
+  report_to: "none"              # 要 wandb 就改成 "wandb"
+  run_name: "qwen35-4b-sft-20k"

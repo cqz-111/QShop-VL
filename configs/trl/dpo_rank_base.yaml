@@ -1,0 +1,40 @@
+# 排序 DPO · TRL 版（标准 DPO，reference = 合并好的 SFT）——模板
+#
+# 不直接拿它训练：7.9 的 make_rank_j.py 从它派生 configs/trl/dpo_rank_J_3t.yaml，
+# 只改数据路径、输出目录、epoch、存盘步数四项。
+# 第 0 步必须看到 [REF自检] implicit_margin=+0.000000
+
+model:
+  # ⚠ 这里是合并模型，不是原始基座。脚本会读 qshop_merge.json 核对
+  base_model_path: ./outputs/merged/sft_merged_q35
+  sft_source: ./outputs/checkpoints/sft_q35/final_model
+  lora_from: ./outputs/checkpoints/sft_q35/final_model   # LoRA 超参现场抄，保证与起点同构
+  device_map: auto
+
+data:
+  train_data_path: ./data/rank3t/J_swapaug.json
+  max_pixels: 262144
+
+training:
+  output_dir: ./outputs/checkpoints/dpo_rank_q35_J_3t
+  num_train_epochs: 1
+  per_device_train_batch_size: 1
+  gradient_accumulation_steps: 32
+  learning_rate: 1.0e-05
+  warmup_ratio: 0.03          # 新版 transformers 用它覆盖 warmup_steps，所以只写比例（见第六课 6.8）
+  gradient_checkpointing: true
+  logging_steps: 10
+  save_steps: 150
+  dataloader_workers: 2
+
+dpo:
+  beta_mean: 0.1              # 平均口径；脚本按答案的 token 数换算成 0.0333 传给 TRL（7.18）
+  loss_type: "sigmoid"        # 标准 DPO
+  label_smoothing: 0.0        # 标准 DPO 必须是 0
+  rpo_alpha: null             # 标准 DPO 不加 SFT 项
+                              # ⚠ TRL 1.9.1 已无此字段；要用 RPO 改走
+                              #    loss_type: ["sigmoid", "sft"] + loss_weights: [1.0, α]
+  max_length: null            # 不截断。prompt 是固定形状（两张图 + 一句 query + 两条标题），
+                              # 钉住 max_pixels 之后长度稳定在 1000 上下，截断只会切坏图像占位符
+  max_prompt_length: null     # ⚠ TRL 1.9.1 已无此字段（实测）。
+                              #    prompt 只有一句 query + 两条标题，max_length 1024 兜得住

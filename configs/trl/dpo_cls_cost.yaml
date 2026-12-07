@@ -1,0 +1,43 @@
+# Stage 2 · 分类 DPO
+#
+# 方法照搬同事 v2.4：造对规则见 data/build_pairs_cls_cost.py，超参见下面每行的注释。
+# 工程口径沿用本项目（train_dpo_trl_cls.py）：合并底座当 reference、prompt 自己渲染并关 thinking、
+# 钉住 max_pixels、completion 不等长时 beta 直接写求和口径。
+#
+# 启动：QWEN_VL_ATTN_IMPL=sdpa python src/train/train_dpo_trl_cls.py --config configs/trl/dpo_cls_cost.yaml
+# 冒烟：同上加 --smoke 64
+
+model:
+  # ⚠ 合并模型，不是原始基座。reference = disable_adapter() 露出的这份 = SFT
+  base_model_path: ./outputs/merged/sft_merged_q35
+  sft_source: ./outputs/checkpoints/sft_q35/final_model
+  lora_from: ./outputs/checkpoints/sft_q35/final_model     # 只抄 r / alpha
+  # 同事的 7 个模块（本项目 SFT 挂的是注意力投影、不挂 MLP，这里按同事的来）
+  lora_target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+  device_map: auto
+
+data:
+  train_data_path: ./data/cls_cost/dpo_train_cls_cost.json
+  max_pixels: 262144            # 与本项目 SFT / 评测一致（同事没钉，用的处理器默认值）
+
+training:
+  output_dir: ./outputs/checkpoints/dpo_cls_q35_cost_trl
+  num_train_epochs: 1           # 同事 1
+  per_device_train_batch_size: 1
+  gradient_accumulation_steps: 16   # 同事 batch 2 × 累积 8 = 16
+  learning_rate: 1.0e-06        # 同事 1e-6（本项目 D1/D3 用的是 1e-5）
+  warmup_ratio: 0.2762          # = 50/181。新版 transformers 用它覆盖 warmup_steps，只能按比例写（6.20 第 3 条）
+  warmup_steps: 50              # 同事 50 步；约 190 步的训练里占四分之一
+  weight_decay: 0.01            # 同事 0.01
+  gradient_checkpointing: true
+  logging_steps: 10
+  save_steps: 100
+  dataloader_workers: 2
+
+dpo:
+  # 同事 beta = 0.15，TRL 默认对 completion 逐 token logp 求和，所以就是求和口径
+  beta_sum: 0.15
+  loss_type: "sigmoid"
+  label_smoothing: 0.0
+  rpo_alpha: null
+  max_length: null

@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[oc]
+build/
+dist/
+*.egg-info
+.venv
+venv/
+
+# 环境变量（含真实密钥，绝不提交）
+.env
+.env.local
+!.env.example
+
+# 运行产物
+logs/
+*.log
+nohup.out
+.pytest_cache/
+
+# 模型权重（体积大且可复现）
+outputs/
+merged/
+
+# 数据集（ESCI 有独立许可，不二次分发）
+data/*.json
+data/*.jsonl
+data/images/
+data/cls_cost/
+data/intragrade/
+data/rank3t/
+data/reduced_20k/
+
+# 但保留数据构造脚本
+!data/*.py
+
+# IDE
+.idea/
+.vscode/
+.DS_Store

@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>山羊算法-AI算法训练营 · QShop-VL 3.5 相关性搜索</title>
+<!--
+  单文件、零外部请求：不引 CDN、不引字体、不需要构建。
+  GPU 机器常常没有外网，演示现场网络也不可靠；外链字体一超时，整页文字会先空白几秒。
+
+  视觉沿用 2.5 版：
+  · 页眉照 2.5：橙色短线 + 品牌主标「山羊算法-AI算法训练营 | QShop-VL 3.5」，下面一行是页面名。
+    改品牌只改 HTML 里 .lockup 那一处。
+  · 深底。商品图基本是白底抠图，深底让它们像摊在灯箱上的实物；投影时也不刺眼。
+  · 四档不是四个颜色，是一条亮度递降的坡（完全匹配最亮 → 不相关最暗）。ESCI 是有序四档。
+  · 左侧大字母导轨 E / S / C / I，一眼看出每件商品落在哪一档。
+
+  业务规则沿用 3.5 版（第九课开头）：
+  · E 放最前；E 不够，用 S 补；C 排在最后；I 不上首屏，折叠在页尾。名次跨档连续编号。
+  · 顶部四步：召回 → 分档（CS）→ 档内排序（J）→ 出页。
+  · 档内排序完成时，卡片从分类给的顺序滑到 J 给的顺序，前移的标 ↑n。
+-->
+<style>
+  :root{
+    --page:#0B0F14; --panel:#131A22; --panel-2:#0F151C;
+    --line:#1F2A35; --line-2:#2B3947;
+    --text:#E6EDF3; --text-dim:#8A9BA8; --text-faint:#748795;
+    /* 相关性坡：亮 = 相关 */
+    --t3:#7FE3C4; --t2:#4FB0AE; --t1:#35798F; --t0:#55636F;
+    --accent:#F2A93B; --accent-ink:#1B1206; --flag:#FF6B81;
+    --mono:ui-monospace,"SF Mono",SFMono-Regular,"JetBrains Mono",Menlo,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB",
+           "Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;
+  }
+  *{box-sizing:border-box}
+  [hidden]{display:none !important}
+  html,body{margin:0;background:var(--page);color:var(--text);font-family:var(--sans)}
+  body{font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
+  button{font-family:inherit}
+  a{color:var(--accent);text-decoration:none}
+  .wrap{max-width:1180px;margin:0 auto;padding:0 20px 80px}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+  /* ---------- MOCK 横幅：常驻、刺眼、不可忽略 ---------- */
+  #mockBar{display:none;background:var(--accent);color:var(--accent-ink);font-weight:700;
+    padding:9px 20px;font-size:13.5px;letter-spacing:.01em;text-align:center}
+
+  /* ---------- 页眉（照 2.5）---------- */
+  /* 品牌主标。改品牌名只改 HTML 里 .lockup 那一处 */
+  .rule{display:block;width:46px;height:3px;background:var(--accent);border-radius:2px;margin-bottom:11px}
+  .lockup{display:flex;align-items:baseline;gap:11px;line-height:1;user-select:none;flex-wrap:wrap}
+  .bn{font-size:27px;font-weight:800;letter-spacing:.02em}
+  .bn .sfx{font-size:17.5px;font-weight:700;letter-spacing:-.01em}
+  .dv{color:var(--text-faint);font-size:18px;font-weight:300}
+  .pj{font-family:var(--mono);font-size:15px;font-weight:700;letter-spacing:.05em;color:var(--accent)}
+  header{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;
+    flex-wrap:wrap;padding:26px 0 18px;border-bottom:1px solid var(--line)}
+  .brand{display:flex;flex-direction:column;align-items:flex-start;gap:9px}
+  .pg{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap}
+  .brand h1{margin:0;font-size:17.5px;font-weight:700;letter-spacing:-.01em;color:var(--text)}
+  .brand .sub{font-family:var(--mono);font-size:11.5px;color:var(--text-faint)}
+  .ctrl{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--text-dim)}
+  .ctrl select{background:var(--panel);color:var(--text);border:1px solid var(--line);
+    border-radius:7px;padding:7px 10px;font-family:var(--mono);font-size:12.5px}
+
+  /* ---------- 搜索 ---------- */
+  .searchRow{display:flex;gap:10px;margin:24px 0 10px}
+  #q{flex:1;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;
+    color:var(--text);font-size:17px;padding:15px 17px;font-family:var(--sans)}
+  #q::placeholder{color:var(--text-faint)}
+  #q:focus{outline:none;border-color:var(--accent)}
+  #go{background:var(--accent);color:var(--accent-ink);border:0;border-radius:10px;
+    padding:0 26px;font-size:15px;font-weight:750;cursor:pointer}
+  #go:disabled{opacity:.45;cursor:default}
+  .bar{height:2px;background:var(--line);border-radius:2px;overflow:hidden;margin-bottom:12px}
+  .bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .18s ease}
+
+  .chips{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+  .chips .lbl{font-family:var(--mono);font-size:11.5px;color:var(--text-faint);margin-right:2px}
+  .chip{background:var(--panel);border:1px solid var(--line);color:var(--text-dim);
+    border-radius:20px;padding:5px 12px;font-size:12.5px;cursor:pointer}
+  .chip:hover,.chip:focus-visible{border-color:var(--accent);color:var(--text);outline:none}
+  .chip b{font-family:var(--mono);color:var(--text-faint);font-weight:400;margin-left:6px}
+
+  /* ---------- 四步说明条：本页最该被看懂的一行 ---------- */
+  .pipe{display:grid;grid-template-columns:repeat(4,1fr);margin:16px 0 6px;
+    border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:13px}
+  .stage{position:relative;padding:11px 14px 13px;background:var(--panel);border-left:1px solid var(--line)}
+  .stage:first-child{border-left:0;background:var(--panel-2)}
+  .stage .top{display:flex;align-items:center;gap:8px}
+  .stage .no{font-family:var(--mono);font-size:11px;color:var(--text-faint);
+    border:1px solid var(--line);border-radius:4px;padding:1px 5px}
+  .stage .what{font-weight:650}
+  .stage.model .what{color:var(--t3)}
+  .stage .how{color:var(--text-faint);font-size:12px;margin-top:3px}
+  .stage .v{font-family:var(--mono);font-size:12px;color:var(--text-dim);margin-top:4px;min-height:18px}
+  .stage::after{content:"";position:absolute;left:0;bottom:0;height:2px;width:var(--p,0%);
+    background:var(--accent);transition:width .2s ease}
+  .stage.done::after{width:100%;background:var(--line-2)}
+  .stage.idle .what,.stage.idle .how{opacity:.55}
+  #recallNote{color:var(--text-dim);font-size:13px;margin:6px 0 22px;min-height:20px}
+  #recallNote b{font-family:var(--mono);color:var(--text)}
+
+  /* ---------- 四档导轨 ---------- */
+  .tier{display:grid;grid-template-columns:64px 1fr;gap:18px;margin-bottom:6px}
+  .tier.empty{opacity:.32}
+  .rail{position:relative;text-align:right;padding-top:2px}
+  .rail .glyph{font-family:var(--mono);font-size:30px;font-weight:700;line-height:1;letter-spacing:-.04em}
+  .rail .score{font-family:var(--mono);font-size:11px;color:var(--text-faint);display:block;margin-top:3px}
+  .rail::after{content:"";position:absolute;right:-9px;top:6px;bottom:-6px;width:2px;background:currentColor;opacity:.25}
+  .tierBody{padding-bottom:26px;border-bottom:1px solid var(--line);min-width:0}
+  .tierHead{display:flex;align-items:baseline;gap:10px;margin:0 0 12px;flex-wrap:wrap}
+  .tierHead h2{margin:0;font-size:15px;font-weight:750;letter-spacing:-.01em}
+  .tierHead .hint{font-size:12.5px;color:var(--text-faint)}
+  .tierHead .cnt{font-family:var(--mono);font-size:12px;color:var(--text-faint);margin-left:auto}
+  .rankLine{font-family:var(--mono);font-size:11.5px;color:var(--text-faint);margin:-6px 0 12px}
+  .rankLine:empty{display:none}
+  .rankLine b{color:var(--accent);font-weight:700}
+  .t3 .glyph,.t3 .tierHead h2,.t3 .rail{color:var(--t3)}
+  .t2 .glyph,.t2 .tierHead h2,.t2 .rail{color:var(--t2)}
+  .t1 .glyph,.t1 .tierHead h2,.t1 .rail{color:var(--t1)}
+  .t0 .glyph,.t0 .tierHead h2,.t0 .rail{color:var(--t0)}
+  .fold{width:100%;text-align:left;background:transparent;border:1px dashed var(--line-2);border-radius:9px;
+    padding:10px 14px;color:var(--text-dim);font-size:13px;cursor:pointer}
+  .fold:hover{border-color:var(--accent);color:var(--text)}
+  .fold b{font-family:var(--mono);color:var(--accent);font-weight:700;margin-left:8px}
+  .t0 .grid{margin-top:12px}
+  .t0 .card{opacity:.72}
+
+  /* ---------- 商品卡 ---------- */
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(216px,1fr));gap:14px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:11px;
+    overflow:hidden;display:flex;flex-direction:column}
+  .card.new{animation:in .32s ease both}
+  @keyframes in{from{opacity:0;transform:translateY(9px)}to{opacity:1;transform:none}}
+  .thumb{aspect-ratio:1;background:#fff;display:flex;align-items:center;justify-content:center;
+    position:relative;overflow:hidden}
+  .thumb img{width:100%;height:100%;object-fit:contain}
+  .thumb .noimg{font-size:12px;color:#8a8a8a;font-family:var(--mono);text-align:center;padding:12px}
+  .pos{position:absolute;left:8px;top:8px;background:rgba(11,15,20,.86);color:var(--text);
+    font-family:var(--mono);font-size:12px;font-weight:700;border-radius:5px;padding:1px 7px}
+  .moved{position:absolute;right:8px;top:8px;background:var(--accent);color:var(--accent-ink);
+    font-family:var(--mono);font-size:11.5px;font-weight:700;border-radius:5px;padding:1px 6px}
+  .body{padding:11px 12px 12px;display:flex;flex-direction:column;gap:8px;flex:1}
+  .title{margin:0;font-size:12.8px;font-weight:400;line-height:1.45;color:var(--text);
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+  .meta{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:auto;
+    font-family:var(--mono);font-size:11px;color:var(--text-faint)}
+  .badge{font-weight:700;font-size:11.5px;padding:2px 8px;border-radius:5px;font-family:var(--sans);letter-spacing:.01em}
+  .b3{background:rgba(127,227,196,.14);color:var(--t3)}
+  .b2{background:rgba(79,176,174,.14);color:var(--t2)}
+  .b1{background:rgba(53,121,143,.18);color:#63A6BC}
+  .b0{background:rgba(85,99,111,.2);color:#93A4B1}
+  .flag{color:var(--flag);font-weight:700}
+  .ok{color:var(--t3)}
+  .src{border:1px solid var(--line);border-radius:4px;padding:0 5px}
+  .more{border:0;background:none;color:var(--accent);font-family:var(--mono);font-size:11px;
+    padding:0;cursor:pointer;margin-left:auto}
+  .detail{font-family:var(--mono);font-size:11px;color:var(--text-dim);background:var(--panel-2);
+    border-radius:6px;padding:8px}
+  .bars{display:grid;grid-template-columns:4.8em 1fr 3.6em;gap:4px 6px;align-items:center}
+  .bars .tr{height:5px;background:var(--line);border-radius:3px;overflow:hidden}
+  .bars .tr i{display:block;height:100%}
+  .bars span:last-child{text-align:right}
+  .detail p{margin:7px 0 0}
+
+  /* ---------- 空态 / 提示 / 页脚 ---------- */
+  .empty-state{padding:40px 0 20px;max-width:660px}
+  .empty-state h3{font-size:17px;margin:0 0 10px;font-weight:750}
+  .empty-state p{color:var(--text-dim);margin:0 0 20px}
+  .empty-state .fine{color:var(--text-faint);font-size:12.5px;margin:14px 0 0}
+  .tryRow{display:flex;flex-direction:column;gap:9px}
+  .try{background:var(--panel);border:1px solid var(--line);border-radius:9px;
+    padding:12px 14px;text-align:left;cursor:pointer;color:var(--text);font-size:14px}
+  .try:hover,.try:focus-visible{border-color:var(--accent);outline:none}
+  .try span{display:block;color:var(--text-faint);font-size:12.5px;margin-top:3px}
+  .msg{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--flag);
+    border-radius:9px;padding:16px 18px;max-width:640px;margin-bottom:18px}
+  .msg h3{margin:0 0 4px;font-size:15px;color:var(--flag)}
+  .msg p{margin:0;color:var(--text-dim);font-size:13.5px}
+  footer{margin-top:34px;padding-top:16px;border-top:1px solid var(--line);
+    color:var(--text-faint);font-size:12px;font-family:var(--mono);display:flex;gap:18px;flex-wrap:wrap}
+
+  @media (max-width:760px){
+    .pipe{grid-template-columns:repeat(2,1fr)}
+    .stage:nth-child(3){border-left:0}
+    .stage:nth-child(n+3){border-top:1px solid var(--line)}
+  }
+  @media (max-width:640px){
+    .bn{font-size:21px} .bn .sfx{font-size:15.5px} .pj{font-size:13px} .dv{font-size:15px}
+    .brand h1{font-size:15.5px}
+    .tier{grid-template-columns:40px 1fr;gap:12px}
+    .rail .glyph{font-size:22px}
+    .grid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}
+    .meta .src{display:none}
+    #q{font-size:16px}
+    .stage .how{display:none}
+  }
+  @media (prefers-reduced-motion:reduce){.card.new{animation:none}.bar i,.stage::after{transition:none}}
+</style>
+</head>
+<body>
+<div id="mockBar">MOCK 模式 · 没有加载模型 · 带标注的候选重放评测落盘的分档读数，其余等级和全部排序都是模拟的</div>
+
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <span class="rule"></span>
+      <div class="lockup"><span class="bn">山羊算法<span class="sfx">-AI算法训练营</span></span><span class="dv">|</span><span class="pj">QShop-VL 3.5</span></div>
+      <div class="pg"><h1>相关性搜索</h1><span class="sub">Qwen3.5 + 两个 LoRA · 分档 CS，排序 J</span></div>
+    </div>
+    <div class="ctrl">
+      <label for="n">候选</label>
+      <select id="n"><option selected>12</option><option>20</option><option>30</option></select>
+    </div>
+  </header>
+
+  <form class="searchRow" id="form">
+    <input id="q" placeholder="输入搜索词，例如 fire stick" autocomplete="off" spellcheck="false" aria-label="搜索词">
+    <button id="go" type="submit">搜索</button>
+  </form>
+  <div class="bar"><i id="prog"></i></div>
+  <div class="chips" id="chips"></div>
+
+  <div class="pipe" id="pipe">
+    <div class="stage idle" id="s1">
+      <div class="top"><span class="no">1</span><span class="what">关键词召回</span></div>
+      <div class="how">BM25 在 <span id="nProd">—</span> 个商品标题里捞候选 · 不用模型</div>
+      <div class="v"></div>
+    </div>
+    <div class="stage model idle" id="s2">
+      <div class="top"><span class="no">2</span><span class="what">分档 · CS</span></div>
+      <div class="how">读四个等级的后验，取最大的当等级</div>
+      <div class="v"></div>
+    </div>
+    <div class="stage model idle" id="s3">
+      <div class="top"><span class="no">3</span><span class="what">档内排序 · J</span></div>
+      <div class="how">E、S 档内两两比，每对正反各问一遍</div>
+      <div class="v"></div>
+    </div>
+    <div class="stage idle" id="s4">
+      <div class="top"><span class="no">4</span><span class="what">出页</span></div>
+      <div class="how">E → S → C 连续编号；I 折叠到页尾</div>
+      <div class="v"></div>
+    </div>
+  </div>
+  <p id="recallNote"></p>
+
+  <div id="msg"></div>
+  <div id="results"></div>
+
+  <div class="empty-state" id="emptyState">
+    <h3>输入一个词，看一页搜索结果是怎么排出来的</h3>
+    <p>模型不会检索，它只会对「一个词 + 一件商品」判相关性。所以第一步用关键词捞候选，第二步 CS 逐件分档，第三步 J 在 E、S 档里两两比出先后。上面那条四步说明会一步步亮起来。</p>
+    <div class="tryRow" id="tryRow"></div>
+    <p class="fine" id="tryNote"></p>
+  </div>
+
+  <footer>
+    <span id="fMode">—</span><span id="fTime"></span><span id="fGold"></span>
+  </footer>
+</div>
+
+<script>
+const TIERS = [
+  {name:"Exact",      cn:"完全匹配", glyph:"E", cls:"t3", badge:"b3", score:3, hint:"就是要找的那件，排最前"},
+  {name:"Substitute", cn:"可替代",   glyph:"S", cls:"t2", badge:"b2", score:2, hint:"不是那件，但能顶替；E 不够时补位"},
+  {name:"Complement", cn:"配套件",   glyph:"C", cls:"t1", badge:"b1", score:1, hint:"配这件用的，排在最后"},
+  {name:"Irrelevant", cn:"不相关",   glyph:"I", cls:"t0", badge:"b0", score:0, hint:"不上首屏"},
+];
+const LABELS = TIERS.map(t => t.name);
+const T = Object.fromEntries(TIERS.map(t => [t.name, t]));
+const BAR = {Exact:"var(--t3)", Substitute:"var(--t2)", Complement:"#63A6BC", Irrelevant:"#55636F"};
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+let es = null, st = null, foldOpen = false;
+const cards = new Map();
+const badImg = new Set();          // 读不出来的图记下来，重绘时不再请求
+function imgFail(el){
+  badImg.add(el.dataset.src);
+  el.replaceWith(Object.assign(document.createElement("div"), {className:"noimg", textContent:"图片读不出来"}));
+}
+
+// ---------- 启动：模式、商品库规模、演示词 ----------
+async function boot(){
+  let h;
+  try { h = await (await fetch("/api/health")).json(); }
+  catch(e){ return showMsg("连不上服务", "确认 run_web.sh 还在运行，并且地址栏里的端口和启动时打印的一致。"); }
+  if (h.mode === "mock") $("#mockBar").style.display = "block";
+  $("#nProd").textContent = (h.n_products ?? 0).toLocaleString();
+  $("#fMode").textContent = (h.mode === "mock" ? "mock · 未加载模型" : "gpu") +
+    ` · 底座 ${String(h.base || "").split("/").pop()} · 商品库 ${(h.n_products ?? 0).toLocaleString()} 件`;
+
+  let demo = [];
+  try { demo = await (await fetch("/api/demo")).json(); } catch(e){}
+  // 演示词：测试集里按第六、七课评测结果挑的、判得准的（catalog.demo_queries）
+  const grades = g => LABELS.filter(l => g[l]).map(l => T[l].glyph + g[l]).join(" ");
+  const tries = demo.slice(0, 4).map(d => [d.query, d.cs
+    ? `首屏带标注 ${d.cs[1]} 件（${grades(d.grades)}），评测里 CS 判对 ${d.cs[0]} 件` +
+      (d.j ? `；同档测试里这个词 ${d.j[1]} 对，J 排对 ${d.j[0]} 对` : "")
+    : `测试集里的词，${d.n} 件候选带标注（${grades(d.grades)}），能看出 CS 判对没判对`]);
+  if (demo.length) $("#q").placeholder = "输入搜索词，例如 " + demo[0].query;
+  $("#tryRow").innerHTML = tries.map(([q, s]) =>
+    `<button class="try" type="button" data-q="${esc(q)}">${esc(q)}<span>${esc(s)}</span></button>`).join("");
+  $("#tryNote").textContent = demo.length && demo[0].cs
+    ? "这几个词来自测试集，训练时没见过；只挑了评测里 CS 判对 90% 以上的词，整体水平以第六课 6.11、第七课 7.12 为准。"
+    : "没读到第六课的评测结果，这几个词只按等级齐不齐挑，没按准确率筛过。";
+
+  const q0 = new URLSearchParams(location.search).get("q");
+  if (q0){ $("#q").value = q0; search(q0); }
+}
+
+// ---------- 自动补全（/api/suggest） ----------
+let sugT = null;
+$("#q").addEventListener("input", e => {
+  clearTimeout(sugT);
+  const v = e.target.value.trim();
+  if (v.length < 2){ $("#chips").innerHTML = ""; return; }
+  sugT = setTimeout(async () => {
+    let r = [];
+    try { r = await (await fetch("/api/suggest?q=" + encodeURIComponent(v))).json(); } catch(e){}
+    $("#chips").innerHTML = r.length ? `<span class="lbl">数据集里的词</span>` + r.map(s =>
+      `<button class="chip" type="button" data-q="${esc(s.query)}">${esc(s.query)}<b>${s.n}</b></button>`).join("") : "";
+  }, 160);
+});
+document.addEventListener("click", e => {
+  const c = e.target.closest(".chip,.try");
+  if (c){ $("#q").value = c.dataset.q; search(c.dataset.q); }
+});
+$("#form").onsubmit = e => { e.preventDefault(); const q = $("#q").value.trim(); if (q) search(q); };
+// 候选件数改了，当前这个词按新件数重跑一遍
+$("#n").onchange = () => { const q = $("#q").value.trim(); if (q && st) search(q); };
+
+// ---------- 搜索：SSE 流式，卡片一件件落进各自的档 ----------
+function search(q){
+  if (es) es.close();
+  history.replaceState(null, "", "?q=" + encodeURIComponent(q));
+  st = {items:{}, zones:{Exact:[],Substitute:[],Complement:[],Irrelevant:[]}, n:0, graded:0,
+        rank:{}, rankDone:{}, detail:{}, done:false, timing:null};
+  cards.clear(); foldOpen = false;
+  $("#emptyState").hidden = true; $("#chips").innerHTML = ""; $("#msg").innerHTML = "";
+  $("#recallNote").innerHTML = ""; $("#fTime").textContent = "判定中…"; $("#fGold").textContent = "";
+  $("#go").disabled = true;
+  buildTiers(); steps();
+
+  es = new EventSource("/api/search?q=" + encodeURIComponent(q) + "&n=" + $("#n").value);
+  const on = (ev, fn) => es.addEventListener(ev, e => fn(JSON.parse(e.data)));
+  on("recall", d => {
+    st.n = d.items.length;
+    d.items.forEach(it => st.items[it.product_id] = it);
+    const i = d.info || {};
+    $("#recallNote").innerHTML = st.n
+      ? `召回 <b>${st.n}</b> 件候选：数据集里这个词自己的商品 <b>${i.n_seed ?? 0}</b> 件（带标注），BM25 补 <b>${i.n_bm25 ?? 0}</b> 件` +
+        (i.split ? `；这个词在 <b>${esc(i.split)}</b> 划分里` : "；这个词不在数据集里")
+      : `<span class="flag">关键词召回在商品标题里没找到匹配。商品库是 ESCI 英文子集，换一个英文搜索词试试。</span>`;
+    steps();
+  });
+  on("graded", d => {
+    const it = st.items[d.item.product_id] = {...st.items[d.item.product_id], ...d.item};
+    const z = st.zones[it.label]; z.push(it.product_id);
+    z.sort((a, b) => st.items[b].p[it.label] - st.items[a].p[it.label]);
+    st.graded = d.i + 1; steps(); render(false);
+  });
+  on("zoned", d => { LABELS.forEach(l => st.zones[l] = d[l]); render(false); });
+  on("rank_progress", d => { st.rank[d.grade] = d; steps(); });
+  on("ranked", d => {
+    st.zones[d.grade] = d.order; st.rankDone[d.grade] = d.stats;
+    Object.assign(st.detail, d.detail); steps(); render(true);
+  });
+  on("done", d => { st.done = true; st.timing = d.timing; steps(); render(false); footer(); });
+  on("end", () => finish());
+  on("error", d => { showMsg("出错了", d.msg); finish(); });
+  es.onerror = () => { if (!st.done) showMsg("连接断开", "服务端中途断开。看一眼 run_web.sh 的终端输出。"); finish(); };
+}
+
+function finish(){ if (es){ es.close(); es = null; } $("#go").disabled = false; }
+
+// ---------- 四步说明条 + 总进度 ----------
+function setStep(id, v, p, state){
+  const el = $(id);
+  el.querySelector(".v").textContent = v;
+  el.style.setProperty("--p", p + "%");
+  el.classList.toggle("done", state === "done");
+  el.classList.toggle("idle", state === "idle");
+}
+
+function steps(){
+  const allGraded = st.n && st.graded === st.n;
+  setStep("#s1", st.n ? `${st.n} 件候选` : "召回中…", st.n ? 100 : 30, st.n ? "done" : "");
+  setStep("#s2", st.n ? `${st.graded} / ${st.n} 件` : "", st.n ? 100 * st.graded / st.n : 0,
+          allGraded ? "done" : (st.n ? "" : "idle"));
+  const parts = [], pr = [];
+  for (const g of ["Exact","Substitute"]){
+    const r = st.rank[g]; if (r){ parts.push(`${T[g].glyph} ${r.done}/${r.total} 对`); pr.push(r.done / r.total); }
+  }
+  let v3 = parts.join(" · ");
+  if (!v3 && st.done) v3 = "两档都不足 2 件，不用排";
+  const p3 = pr.length ? 100 * pr.reduce((a, b) => a + b, 0) / pr.length : 0;
+  setStep("#s3", v3, st.done ? 100 : p3, st.done ? "done" : (allGraded ? "" : "idle"));
+  setStep("#s4", st.done ? `首屏 ${pageIds().length} 件 · 折叠 ${st.zones.Irrelevant.length} 件` : "",
+          st.done ? 100 : 0, st.done ? "done" : "idle");
+  // 总进度：分档占一半，档内排序占一半
+  const total = st.done ? 1 : (st.n ? 0.5 * st.graded / st.n + 0.5 * p3 / 100 : 0);
+  $("#prog").style.width = (100 * total) + "%";
+}
+
+function footer(){
+  const t = st.timing || {};
+  $("#fTime").textContent = t.n_classify != null
+    ? `分档 ${t.n_classify} 次前向 ${t.classify_s}s · 档内排序 ${t.n_forward_rank} 次前向 ${t.rank_s}s` : "无结果";
+  // 带标注的候选里判对了几个。个位数样本，只是现场证据，不是 accuracy
+  const lab = Object.values(st.items).filter(it => it.gold && it.label);
+  $("#fGold").textContent = lab.length
+    ? `本次带标注的 ${lab.length} 件里 CS 判对 ${lab.filter(it => it.gold === it.label).length} 件`
+    : "本次候选没有标注可对";
+}
+
+// ---------- 四档导轨 ----------
+function buildTiers(){
+  $("#results").innerHTML = TIERS.map(t => `
+    <section class="tier ${t.cls}" id="tier-${t.name}">
+      <div class="rail"><div class="glyph">${t.glyph}</div><span class="score">分 ${t.score}</span></div>
+      <div class="tierBody">
+        <div class="tierHead">
+          <h2>${t.cn}</h2><span class="hint">${t.hint}</span>
+          <span class="cnt" id="cnt-${t.name}">0</span>
+        </div>
+        <div class="rankLine" id="rk-${t.name}"></div>
+        ${t.name === "Irrelevant" ? `<button class="fold" id="foldBtn" type="button" aria-expanded="false" hidden></button>` : ""}
+        <div class="grid" id="grid-${t.name}"></div>
+      </div>
+    </section>`).join("");
+  $("#foldBtn").onclick = () => { foldOpen = !foldOpen; render(false); };
+}
+
+const pageIds = () => [...st.zones.Exact, ...st.zones.Substitute, ...st.zones.Complement];
+
+function cardHTML(it, pos){
+  const t = T[it.label], d = st.detail[it.product_id];
+  const moved = d && d.moved > 0 ? `<span class="moved" title="档内排序后前移 ${d.moved} 位">↑${d.moved}</span>` : "";
+  const src = it.product_image ? "/img/" + encodeURI(it.product_image) : "";
+  const img = it.image_ok === false || !src || badImg.has(src)
+    ? `<div class="noimg">图片缺失<br>模型只看到白底图</div>`
+    : `<img loading="lazy" alt="" src="${src}" data-src="${src}" onerror="imgFail(this)">`;
+  // 标注只有数据集里的候选才有。判错标红，判对标绿 —— 这是「CS 准不准」的现场证据
+  const gold = it.gold
+    ? (it.gold === it.label ? `<span class="ok">✓ 标注 ${T[it.gold].glyph}</span>`
+                            : `<span class="flag">✗ 标注 ${T[it.gold].glyph}</span>`) : "";
+  const from = it.source === "dataset" ? `<span class="src">数据集</span>` : `<span class="src">BM25 ${it.recall_score ?? ""}</span>`;
+  const bars = LABELS.map(l => `<span>${T[l].cn}</span><span class="tr"><i style="width:${(100 * it.p[l]).toFixed(1)}%;background:${BAR[l]}"></i></span><span>${it.p[l].toFixed(3)}</span>`).join("");
+  const rank = d ? `<p>J 档内 ${d.wins} 胜 ${d.games - d.wins} 负 · 合成分 ${d.score > 0 ? "+" : ""}${d.score.toFixed(2)}</p>` : "";
+  return `<div class="thumb">${img}${pos ? `<span class="pos">${pos}</span>` : ""}${moved}</div>
+    <div class="body">
+      <h3 class="title" title="${esc(it.product_title)}">${esc(it.product_title)}</h3>
+      <div class="meta">
+        <span class="badge ${t.badge}">${t.cn}</span>
+        <span>p ${it.p[it.label].toFixed(2)}</span>${from}${gold}
+        <button class="more" type="button" aria-expanded="false">读数</button>
+      </div>
+      <div class="detail" hidden><div class="bars">${bars}</div>${rank}</div>
+    </div>`;
+}
+
+function card(id, pos){
+  const it = st.items[id];
+  let el = cards.get(id);
+  const sig = [it.label, pos, JSON.stringify(st.detail[id] || null)].join("|");
+  if (!el){
+    el = document.createElement("article");
+    el.className = "card new";
+    el.addEventListener("animationend", () => el.classList.remove("new"), {once:true});
+    el.addEventListener("click", e => {
+      if (!e.target.classList.contains("more")) return;
+      const box = el.querySelector(".detail"); box.hidden = !box.hidden;
+      e.target.setAttribute("aria-expanded", String(!box.hidden));
+      e.target.textContent = box.hidden ? "读数" : "收起";
+    });
+    cards.set(id, el);
+  }
+  if (el.dataset.sig !== sig){
+    const open = el.querySelector(".detail") && !el.querySelector(".detail").hidden;
+    el.innerHTML = cardHTML(it, pos); el.dataset.sig = sig;
+    if (open){ el.querySelector(".detail").hidden = false; el.querySelector(".more").textContent = "收起"; }
+  }
+  return el;
+}
+
+function render(animate){
+  const flip = animate && !reduceMotion, before = new Map();
+  if (flip) cards.forEach((el, id) => { if (el.isConnected) before.set(id, el.getBoundingClientRect()); });
+
+  // 名次跨档连续：E 从 1 数起，S 接着数，C 再接着数；I 不编号
+  let pos = 0;
+  for (const t of TIERS){
+    const ids = st.zones[t.name], grid = $("#grid-" + t.name), isI = t.name === "Irrelevant";
+    ids.forEach((id, i) => {
+      const el = card(id, isI ? 0 : ++pos);
+      if (grid.children[i] !== el) grid.insertBefore(el, grid.children[i] || null);
+    });
+    while (grid.children.length > ids.length) grid.lastElementChild.remove();
+    $("#cnt-" + t.name).textContent = ids.length;
+    $("#tier-" + t.name).classList.toggle("empty", st.done && !ids.length);
+    const s = st.rankDone[t.name];
+    $("#rk-" + t.name).innerHTML = s
+      ? `J 排了前 ${s.n} 件 · ${s.pairs} 对 × 正反两序 = ${s.forwards} 次前向 · 位置锁死 <b>${s.locked}</b> 对` +
+        (s.skipped ? ` · 其余 ${s.skipped} 件保持 CS 后验顺序` : "")
+      : "";
+  }
+  const hid = st.zones.Irrelevant.length;
+  $("#foldBtn").hidden = !hid;
+  $("#foldBtn").setAttribute("aria-expanded", String(foldOpen));
+  $("#foldBtn").innerHTML = `CS 判为不相关，不上首屏<b>${foldOpen ? "收起" : `展开 ${hid} 件`}</b>`;
+  $("#grid-Irrelevant").hidden = !foldOpen;
+
+  if (flip){
+    before.forEach((a, id) => {
+      const el = cards.get(id); if (!el || !el.isConnected) return;
+      const b = el.getBoundingClientRect(), dx = a.left - b.left, dy = a.top - b.top;
+      if (dx || dy) el.animate([{transform:`translate(${dx}px,${dy}px)`},{transform:"none"}],
+                               {duration:520, easing:"cubic-bezier(.2,.7,.2,1)"});
+    });
+  }
+}
+
+function showMsg(t, p){ $("#msg").innerHTML = `<div class="msg"><h3>${esc(t)}</h3><p>${esc(p)}</p></div>`; }
+
+boot();
+</script>
+</body>
+</html>

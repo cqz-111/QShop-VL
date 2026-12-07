@@ -1,0 +1,98 @@
+# QShop-VL 依赖清单（Qwen3.5-4B）——第一课 1.5
+# 重生成于 2026-09-18。基线是课件代码 v1 包里的那份，改了哪五处见文件末尾「本次改动」。
+#
+# 平台前提：AutoDL base 镜像自带 Python / CUDA / PyTorch / torchvision。
+#   本文件不写 torch 相关包，避免 pip 覆盖平台预置版本——一覆盖，nvcc、GDN Triton 内核、
+#   causal-conv1d 三者的 CUDA 版本会一起对不上，比缺包难查得多。
+#
+# 装法：  pip install -U -r requirements.txt
+# 还有一步：causal-conv1d 要本地编译，pip install -r 不会装它，见下面 [GDN 内核] 段。
+#
+# ⚠ 两行还没锁死（transformers、scipy）。装完跑这条，把输出填回来再提交本文件：
+#   python -c "import transformers, peft, trl, torch; print(transformers.__version__, peft.__version__, trl.__version__, torch.__version__)"
+#   python -c "import scipy; print(scipy.__version__)"
+#   起因：logs/dpo_rank_q35_trl.log 第 24 行是
+#   「warmup_ratio is deprecated and will be removed in v5.2」。
+#   真装着 5.14.1 的话这个字段早该没了，所以当时那台机器上的 transformers 早于 5.2，
+#   和下面写的 5.14.1 必有一处错。以服务器实测为准，不要以本文件为准。
+#   另：09-18 换到 7dbb4997 这台机器，如果是新实例，第一课 1.6 的验收要整套重跑。
+
+
+# ---- 模型与训练 ----
+transformers==5.14.1          # ⚠ 待核，见文件头
+tokenizers==0.22.2
+accelerate==1.14.0
+peft==0.19.1
+safetensors==0.8.0
+huggingface_hub==1.24.0
+datasets==5.0.0
+
+# DPO / GRPO 训练框架（DPOTrainer、GRPOTrainer）
+# 1.9.1 是 logs/dpo_rank_q35_trl.log 里打印出来的版本，也是这套环境里唯一真跑通过的一格。
+trl==1.9.1
+# 坑（第一课 1.8）：transformers 和 trl 只升其中一个会不兼容，要升一起升。
+# 坑（TRL 线）：1.9.1 没有 ref_adapter_name，LoRA 训练的参考模型只能靠 disable_adapter() 取，
+#   所以 TRL 版必须先合并 SFT，评测/推理的 --base 要指向合并模型。
+
+
+# ---- Qwen3.5 的 Gated DeltaNet 快速内核 ----
+flash-linear-attention        # 纯 Triton，pip 直装；服务器上 import fla 已通过
+ninja                         # 下一步编译要用；没有它会退回很慢的编译后端
+packaging                     # 同上，编译前提
+
+# causal-conv1d 必须本地编译，且要带环境变量和 --no-build-isolation，写不进本文件。
+# 装完本文件后单独执行（TORCH_CUDA_ARCH_LIST=8.9 对应 4090 / 4090D，换卡要改）：
+#
+#   which nvcc || export PATH=/usr/local/cuda/bin:$PATH
+#   nvcc --version | tail -1
+#   MAX_JOBS=8 TORCH_CUDA_ARCH_LIST="8.9" CAUSAL_CONV1D_FORCE_BUILD=TRUE \
+#     pip install causal-conv1d --no-build-isolation -v > logs/causal_conv1d_build.log 2>&1
+#   python -c "import fla, causal_conv1d; print('GDN 快速内核 OK')"
+#
+# CAUSAL_CONV1D_FORCE_BUILD=TRUE 跳过「先去 GitHub 找预编译包」那一步，国内常卡在那里。
+# 09-18 的 `ModuleNotFoundError: No module named 'causal_conv1d'` 就是漏了这一步，不是本文件的 bug。
+# 装不上也能继续做第四课：fla 在，GDN 最重的那段仍走快速内核，退回 torch 实现的只是卷积那一小截；
+# 代价是 4.3 会显示「缺 causal_conv1d」，和课件对不上。第五课开训前要装好。
+
+
+# ---- 数据与评测工具 ----
+Pillow==11.3.0
+numpy==2.3.2
+scikit-learn==1.9.0
+scipy                         # ⚠ 待锁版本。lw_paired.py 的配对 t 检验要它；
+                              #   缺它脚本不会报错，会静默退到正态近似（n>1000 时差在第四位小数）
+tqdm==4.69.1
+PyYAML==6.0.2
+
+
+# ---- 可选，按需装 ----
+wandb==0.28.1                 # 只有 config 里 report_to: "wandb" 时需要；现在各份配置都是 "none"
+modelscope==1.38.1            # 第一课下载 Qwen3.5-4B 用；模型已在 /root/autodl-tmp/models 就不需要
+# bitsandbytes                # 仅 load_in_4bit=true 的 QLoRA 场景（get_bnb_config）
+# kernels                     # 仅 QWEN_VL_USE_KERNELS=1 时：从 HF Hub 按 compute capability 拉 GDN 内核，
+                              #   要求 HF_ENDPOINT 可达（load_qwen_vl.py 里那个开关）
+# matplotlib                  # 只在要画 p_top 中位 × NDCG_norm 那张图时装
+
+
+# ---- 第九课推理服务 ----
+fastapi==0.140.0
+uvicorn==0.51.0
+
+
+# ---- 故意不装的三样 ----
+# flash-attn          Qwen3.5-4B 的 head_dim=256，FA2 的反向在 4090D 上跑不了；
+#                     全项目统一 QWEN_VL_ATTN_IMPL=sdpa。推理可试，训练不行。
+# vLLM                GRPO 的生成走 transformers 自带的 generate，用不上。
+# torch/torchvision   平台预置，见文件头。
+
+
+# ================= 本次改动（对课件代码 v1 里那份） =================
+# 1. 新增 scipy：lw_paired.py 要算配对 t 检验的 p 值。少了它那六格 NDCG 的
+#    p=0.11 是正态近似出来的，和课件里写的口径不是一回事。
+# 2. 新增 ninja、packaging：causal-conv1d 的编译前提，都是纯 pip 包，可以写进来。
+# 3. causal-conv1d 的注释补全：加上 FORCE_BUILD、nvcc 的 PATH、日志重定向和验收命令，
+#    并写明 8.9 是 4090D 的架构号。原来那条命令缺 FORCE_BUILD，会先去 GitHub 找轮子。
+# 4. kernels、matplotlib、bitsandbytes 三行以注释形式列出，说明各自的触发条件。
+# 5. 文件头加了版本核对命令，并把 transformers 5.14.1 标成待核。
+# 尚未验证：causal-conv1d 在 7dbb4997 这台机器上还没编译成功过；第 3 条那串命令
+#   跑通之后，把实际用的命令和耗时告诉我，我同步改第一课 1.5 和 1.8。
